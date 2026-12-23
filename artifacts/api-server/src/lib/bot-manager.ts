@@ -83,6 +83,10 @@ export class BotManager {
   private token: string | null = null;
   private intentionalDisconnect = false;
   private reconnecting = false;
+  // Reconnect is only for gateway drops AFTER a successful login. A token
+  // Discord rejects must never enter a retry loop: repeated invalid-login
+  // attempts crash-loop the process and can flag the account.
+  private hasConnectedOnce = false;
 
   async connect(token: string): Promise<BotState> {
     if (this.client) {
@@ -91,18 +95,38 @@ export class BotManager {
 
     this.token = token;
     this.intentionalDisconnect = false;
+    this.hasConnectedOnce = false;
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     this.client = new Client({ checkUpdate: false } as any);
     this.attachDropHandlers(this.client);
 
     return new Promise((resolve, reject) => {
+      let settled = false;
+      const fail = (err: Error): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        if (!this.hasConnectedOnce) {
+          // Login never succeeded (e.g. invalid token): drop the token and
+          // client so drop handlers cannot start a reconnect loop.
+          this.token = null;
+          this.state.connected = false;
+          const client = this.client;
+          this.client = null;
+          if (client) { try { void client.destroy(); } catch { /* already gone */ } }
+        }
+        reject(err);
+      };
       const timeout = setTimeout(() => {
-        reject(new Error("Connection timed out"));
+        fail(new Error("Connection timed out"));
       }, 15000);
 
       this.client!.on("ready", () => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timeout);
+        this.hasConnectedOnce = true;
         const user = this.client!.user!;
         this.state = {
           ...this.state,
@@ -130,16 +154,14 @@ export class BotManager {
       (this.client as any).on("shardResume", reapply);
 
       this.client!.on("error", (err) => {
-        clearTimeout(timeout);
         logger.error({ err }, "Bot client error");
         this.state.connected = false;
-        reject(err);
+        fail(err);
       });
 
       this.client!.login(token).catch((err) => {
-        clearTimeout(timeout);
         logger.error({ err }, "Bot login failed");
-        reject(err);
+        fail(err);
       });
     });
   }
@@ -151,7 +173,7 @@ export class BotManager {
    */
   private attachDropHandlers(client: Client): void {
     const onDrop = (): void => {
-      if (this.intentionalDisconnect || !this.token) return;
+      if (this.intentionalDisconnect || !this.token || !this.hasConnectedOnce) return;
       logger.warn("Gateway connection dropped; reconnecting");
       this.state.connected = false;
       void this.reconnectLoop();
@@ -164,13 +186,20 @@ export class BotManager {
     (client as any).on("invalidated", onDrop);
   }
 
-  /** Re-login forever (with backoff) until disconnect() is called on purpose. */
+  /**
+   * Re-login after a gateway drop, with backoff and a hard attempt cap.
+   * An invalid-token rejection stops immediately: retrying it only spams
+   * Discord login attempts and can flag the account.
+   */
   private async reconnectLoop(): Promise<void> {
     if (this.reconnecting) return;
     this.reconnecting = true;
     let wait = 2000;
+    let attempts = 0;
+    const MAX_RECONNECT_ATTEMPTS = 10;
     try {
-      while (!this.intentionalDisconnect && this.token) {
+      while (!this.intentionalDisconnect && this.token && attempts < MAX_RECONNECT_ATTEMPTS) {
+        attempts += 1;
         await new Promise((resolve) => setTimeout(resolve, wait));
         if (this.intentionalDisconnect || !this.token) return;
         try {
@@ -195,8 +224,7 @@ export class BotManager {
             client.once("ready", () => { clearTimeout(timeout); resolve(); });
             client.once("error", (err) => { clearTimeout(timeout); reject(err); });
           });
-          const loginResult = await client.login(this.token).then(() => true).catch(() => false);
-          if (!loginResult) throw new Error("Re-login failed");
+          await client.login(this.token);
           await ready;
 
           const user = client.user!;
@@ -215,9 +243,21 @@ export class BotManager {
           this.startPresenceRefresh();
           return;
         } catch (err) {
-          logger.warn({ err, wait }, "Reconnect attempt failed; retrying");
+          const message = err instanceof Error ? err.message : String(err);
+          if (/invalid token/i.test(message)) {
+            logger.error("Reconnect stopped: Discord rejected the token as invalid. Update the token and reconnect from the dashboard.");
+            this.token = null;
+            this.hasConnectedOnce = false;
+            this.state.connected = false;
+            return;
+          }
+          logger.warn({ err, wait, attempts }, "Reconnect attempt failed; retrying");
           wait = Math.min(wait * 2, 60_000);
         }
+      }
+      if (attempts >= MAX_RECONNECT_ATTEMPTS && this.token) {
+        logger.error({ attempts }, "Reconnect stopped: attempt cap reached. Account left offline; dashboard stays up.");
+        this.state.connected = false;
       }
     } finally {
       this.reconnecting = false;
@@ -256,6 +296,7 @@ export class BotManager {
   async disconnect(): Promise<BotState> {
     this.intentionalDisconnect = true;
     this.token = null;
+    this.hasConnectedOnce = false;
     this.stopPresenceRefresh();
     if (this.client) {
       try {

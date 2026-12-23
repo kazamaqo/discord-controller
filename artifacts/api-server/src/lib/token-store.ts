@@ -89,6 +89,8 @@ export async function restoreSavedAccounts(): Promise<void> {
     logger.warn("DATABASE_URL is not configured; startup restore will use DISCORD_ACCOUNT_*_TOKEN variables");
   }
 
+  let restored = 0;
+  let failed = 0;
   for (const accountId of ACCOUNT_IDS) {
     const environmentToken = getEnvironmentToken(accountId);
     const token = environmentToken ?? databaseTokens.get(accountId);
@@ -98,9 +100,16 @@ export async function restoreSavedAccounts(): Promise<void> {
       await getBotManager(accountId).connect(token);
       if (accountId === "primary") installPrimaryCommandListener();
       installAccountAutomationListener(accountId);
+      restored += 1;
       logger.info({ accountId, source: environmentToken ? "environment" : "database" }, "Restored saved Discord account");
     } catch (error) {
-      logger.warn({ err: error, accountId }, "Saved Discord account could not be restored");
+      // One bad account must not take down the dashboard or the other
+      // accounts: log it, leave that account offline, keep going.
+      failed += 1;
+      logger.warn({ err: error, accountId }, "Saved Discord account could not be restored; leaving it offline");
     }
+    // Space out logins so restoring many accounts does not burst Discord.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
   }
+  logger.info({ restored, failed }, "Saved account restore finished");
 }
