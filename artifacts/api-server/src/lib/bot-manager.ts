@@ -29,6 +29,7 @@ export interface WhitelistEntry {
 
 export interface BotState {
   connected: boolean;
+  lastError: string | null;
   username: string | null;
   discriminator: string | null;
   avatarUrl: string | null;
@@ -45,12 +46,55 @@ export interface BotState {
   activityImageUrl: string | null;
 }
 
+/** Strip paste contamination: surrounding quotes, whitespace, "Bot " prefix. */
+export function normalizeToken(raw: string): string {
+  let token = raw.trim();
+  if ((token.startsWith('"') && token.endsWith('"')) || (token.startsWith("'") && token.endsWith("'"))) {
+    token = token.slice(1, -1).trim();
+  }
+  if (/^bot\s+/i.test(token)) token = token.replace(/^bot\s+/i, "").trim();
+  return token;
+}
+
+/**
+ * Validate a user token against Discord before attempting a gateway login,
+ * so the dashboard can show the exact reason instead of a generic failure.
+ * Returns null when Discord accepts the token.
+ */
+export async function validateToken(token: string): Promise<string | null> {
+  const parts = token.split(".");
+  if (parts.length !== 3 || token.length < 50) {
+    return "Token format looks wrong: expected a 3-part user token. Re-copy the full token with no quotes or spaces.";
+  }
+  try {
+    const response = await fetch("https://discord.com/api/v10/users/@me", {
+      headers: { Authorization: token },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (response.ok) return null;
+    if (response.status === 401) {
+      return "Discord rejected this token (401 Unauthorized). It was revoked/rotated, the password changed after copying, or the account is locked. Grab a fresh token from a verified, logged-in session.";
+    }
+    if (response.status === 403) {
+      return "Discord blocked this token (403 Forbidden). The account may need verification/captcha, or Discord is blocking this server IP.";
+    }
+    if (response.status === 429) {
+      return "Discord rate-limited the token check (429). Wait a few minutes and try once.";
+    }
+    return `Discord token check failed with HTTP ${response.status}.`;
+  } catch {
+    // Network failure during pre-check: let the gateway login decide.
+    return null;
+  }
+}
+
 export class BotManager {
   private client: Client | null = null;
   private presenceUpdate: Promise<void> = Promise.resolve();
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
   private state: BotState = {
     connected: false,
+    lastError: null,
     username: null,
     discriminator: null,
     avatarUrl: null,
@@ -88,7 +132,15 @@ export class BotManager {
   // attempts crash-loop the process and can flag the account.
   private hasConnectedOnce = false;
 
-  async connect(token: string): Promise<BotState> {
+  async connect(rawToken: string): Promise<BotState> {
+    const token = normalizeToken(rawToken);
+    const validationError = await validateToken(token);
+    if (validationError) {
+      this.state.connected = false;
+      this.state.lastError = validationError;
+      logger.error({ reason: validationError }, "Token validation failed; gateway login not attempted");
+      throw new Error(validationError);
+    }
     if (this.client) {
       await this.disconnect();
     }
@@ -127,6 +179,7 @@ export class BotManager {
         settled = true;
         clearTimeout(timeout);
         this.hasConnectedOnce = true;
+        this.state.lastError = null;
         const user = this.client!.user!;
         this.state = {
           ...this.state,
@@ -160,6 +213,7 @@ export class BotManager {
       });
 
       this.client!.login(token).catch((err) => {
+        this.state.lastError = err instanceof Error ? err.message : String(err);
         logger.error({ err }, "Bot login failed");
         fail(err);
       });

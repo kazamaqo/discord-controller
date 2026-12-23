@@ -7,7 +7,7 @@ import { useToast } from "@/hooks/use-toast";
 type AccountSummary = {
   id: AccountId;
   label: string;
-  state: { connected: boolean; username?: string | null; userId?: string | null };
+  state: { connected: boolean; username?: string | null; userId?: string | null; lastError?: string | null };
 };
 
 type AccountId = "primary" | "secondary" | "account3" | "account4" | "account5" | "account6" | "account7" | "account8" | "account9" | "account10";
@@ -140,6 +140,7 @@ export default function Login() {
                   </div>
                   <span className={connected ? "text-green-500 text-xs" : "text-zinc-600 text-xs"}>{connected ? "● ONLINE" : "○ OFFLINE"}</span>
                 </div>
+                {!connected && account?.state.lastError && <p className="text-xs text-red-400 font-mono break-words">{account.state.lastError}</p>}
                 <Input type="password" value={tokens[accountId]} onChange={(event) => setTokens((current) => ({ ...current, [accountId]: event.target.value }))} placeholder="Paste user token..." className="bg-black border-[#222] text-white font-mono h-11" />
                 <Button onClick={() => void connectAccount(accountId)} className="w-full h-11 bg-red-600 hover:bg-red-700 text-white font-bold uppercase tracking-widest" disabled={pendingAccount !== null || !tokens[accountId].trim()}>{pendingAccount === accountId ? "Connecting..." : connected ? "Reconnect account" : "Connect account"}</Button>
                 {connected && <Button variant="outline" onClick={() => { window.localStorage.setItem("discord-active-account", accountId); setLocation(`/dashboard/${accountId}`); }} className="w-full border-[#333] text-zinc-300">Open dashboard</Button>}
