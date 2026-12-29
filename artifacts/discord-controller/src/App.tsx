@@ -5,6 +5,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import NotFound from "@/pages/not-found";
 import Login from "@/pages/login";
 import Dashboard from "@/pages/dashboard";
+import AboutKiwi from "@/pages/about-kiwi";
 import { ErrorBoundary } from "@/components/error-boundary";
 
 const queryClient = new QueryClient();
@@ -12,7 +13,8 @@ const queryClient = new QueryClient();
 function Router() {
   return (
     <Switch>
-      <Route path="/" component={Login} />
+      <Route path="/" component={AboutKiwi} />
+      <Route path="/about" component={AboutKiwi} />
       <Route path="/login" component={Login} />
       <Route path="/dashboard/:accountId" component={Dashboard} />
       <Route path="/dashboard" component={Dashboard} />
