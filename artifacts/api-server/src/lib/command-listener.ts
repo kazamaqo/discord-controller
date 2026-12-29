@@ -186,18 +186,20 @@ const nitroCache = new Map<string, { value: boolean; at: number }>();
 async function accountHasNitro(accountId: string, client: any): Promise<boolean> {
   const cached = nitroCache.get(accountId);
   if (cached && Date.now() - cached.at < 10 * 60 * 1000) return cached.value;
-  let value = false;
   try {
-    const res = await fetch("https://discord.com/api/v9/users/@me", { headers: { Authorization: client.token } });
-    if (res.ok) {
-      const me = (await res.json()) as { premium_type?: number };
-      value = Number(me.premium_type ?? 0) > 0;
-    }
+    const res = await fetch("https://discord.com/api/v10/users/@me", {
+      headers: { Authorization: client.token },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) return false;
+    const me = (await res.json()) as { premium_type?: number };
+    const value = Number(me.premium_type ?? 0) > 0;
+    nitroCache.set(accountId, { value, at: Date.now() });
+    return value;
   } catch {
-    value = false;
+    // A transient lookup failure must not cache "no Nitro" for later messages.
+    return false;
   }
-  nitroCache.set(accountId, { value, at: Date.now() });
-  return value;
 }
 
 async function reactWithRetry(
