@@ -1,5 +1,18 @@
+import { useEffect, useState } from "react";
 import { ArrowLeft, Moon, Wifi } from "lucide-react";
 import { useLocation } from "wouter";
+
+function getManilaTime() {
+  const parts = new Intl.DateTimeFormat("en-PH", {
+    timeZone: "Asia/Manila",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  }).formatToParts();
+  const hour = parts.find((part) => part.type === "hour")?.value;
+  const minute = parts.find((part) => part.type === "minute")?.value;
+  return `${hour}:${minute}`;
+}
 
 const aboutItems = [
   {
@@ -11,6 +24,10 @@ const aboutItems = [
     value: "Android 17; 25078RA3EA Build/CP2A.260605.016",
   },
   {
+    label: "Display region",
+    value: "Philippines (Asia/Manila)",
+  },
+  {
     label: "Legal information",
     value: "Copyright 2026 Geometry OU. All rights reserved.",
   },
@@ -18,6 +35,12 @@ const aboutItems = [
 
 export default function AboutKiwi() {
   const [, setLocation] = useLocation();
+  const [time, setTime] = useState(getManilaTime);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setTime(getManilaTime()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   return (
     <main
@@ -25,7 +48,7 @@ export default function AboutKiwi() {
       style={{ fontFamily: '"Roboto", Arial, sans-serif' }}
     >
       <div className="flex h-20 items-center justify-between px-6 text-[14px] font-medium sm:px-8">
-        <span aria-label="Current time">1:31</span>
+        <span aria-label="Current time in the Philippines">{time}</span>
         <div className="flex items-center gap-2 text-[#c2c6c9]" aria-hidden="true">
           <span className="text-[11px] leading-3">11.5<br />KB/s</span>
           <Moon className="h-5 w-5 fill-current" />
